@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Updated
+
+- Updated NuGet packages (.NET 10.0.16 security servicing wave).
+
 ## [1.3.4] - 2026-11-29
 
 ### Updated
