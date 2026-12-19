@@ -5,12 +5,14 @@ using System.Collections.Concurrent;
 /// <summary>
 /// Single-instance in-memory <see cref="IReplayGuard"/>. Lock-free set-if-absent via a
 /// <see cref="ConcurrentDictionary{TKey,TValue}"/> compare-and-swap, with monotonic
-/// <see cref="Environment.TickCount64"/> deadlines and single-sweeper opportunistic eviction so a flood of
+/// deadlines and single-sweeper opportunistic eviction so a flood of
 /// unique tokens cannot grow memory unbounded. The built-in default backend; correct for single-instance
 /// and development deployments. For multi-instance deployments register a distributed adapter (e.g. Redis),
 /// since a per-process claim set does not coordinate replay across instances.
 /// </summary>
-internal sealed class InMemoryReplayGuard : IReplayGuard {
+internal sealed class InMemoryReplayGuard(TimeProvider? timeProvider = null) : IReplayGuard {
+
+	private readonly CoordinationClock _clock = new(timeProvider);
 
 	private readonly ConcurrentDictionary<string, Claim> _claims = new(StringComparer.Ordinal);
 
@@ -25,7 +27,8 @@ internal sealed class InMemoryReplayGuard : IReplayGuard {
 	public ValueTask<bool> TryClaimAsync(string token, TimeSpan ttl, CancellationToken cancellationToken = default) {
 		ArgumentException.ThrowIfNullOrWhiteSpace(token);
 
-		var claim = new Claim(CoordinationDeadline.From(ttl, nameof(ttl)));
+		var claim = new Claim(this._clock.DeadlineAfter(ttl, nameof(ttl)));
+		cancellationToken.ThrowIfCancellationRequested();
 		this.MaybeSweep();
 
 		// Lock-free claim: TryAdd wins outright when absent; if a claim exists we either reject (still live)
@@ -40,7 +43,7 @@ internal sealed class InMemoryReplayGuard : IReplayGuard {
 				continue; // Vanished between TryAdd and read — retry the add.
 			}
 
-			if (!existing.IsExpired) {
+			if (!existing.IsExpired(this._clock.Now)) {
 				return ValueTask.FromResult(false); // Live claim already held → replay.
 			}
 
@@ -66,8 +69,9 @@ internal sealed class InMemoryReplayGuard : IReplayGuard {
 		try {
 			Interlocked.Exchange(ref this._opsSinceSweep, 0);
 
+			var now = this._clock.Now;
 			foreach (var pair in this._claims) {
-				if (pair.Value.IsExpired) {
+				if (pair.Value.IsExpired(now)) {
 					// KeyValuePair overload removes only if the entry is unchanged — never evicts a fresh reclaim.
 					this._claims.TryRemove(pair);
 				}
@@ -78,12 +82,10 @@ internal sealed class InMemoryReplayGuard : IReplayGuard {
 	}
 
 	// Immutable presence flag. Reference identity is the compare-and-swap token; the deadline is a monotonic
-	// Environment.TickCount64 value (clock-step-immune).
+	// value of the clock (clock-step-immune).
 	private sealed class Claim(long deadlineTicks) {
 
-		public long DeadlineTicks { get; } = deadlineTicks;
-
-		public bool IsExpired => Environment.TickCount64 >= this.DeadlineTicks;
+		public bool IsExpired(long now) => now >= deadlineTicks;
 
 	}
 

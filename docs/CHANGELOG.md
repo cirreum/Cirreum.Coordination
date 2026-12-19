@@ -9,6 +9,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+- Targets `net11.0` only. `net10.0` applications stay on 1.x. See [MIGRATION-v2.md](MIGRATION-v2.md).
+- In-memory signals: an exception from a handler is logged and not passed on. It used to reach the publisher and stop the
+  remaining handlers.
+- In-memory signals: a handler no longer receives the publisher's cancellation token.
+- `ISignalBroadcaster.SubscribeAsync` takes an `onReconnected` callback, called when signals may have been missed.
+  Calls without it still compile, through an extension method. A class that implements the interface must add it.
+
+### Added
+
+- `ILeaseProvider`: a named lease with one holder at a time, which can be taken, renewed and released. Each taking has
+  a higher fencing number. `TryHoldAsync` renews the lease while work runs and reports when it is lost.
+- `RequireLeases()` asks for `ILeaseProvider`. `AddCoordination()` does not.
+- `RequireReplayGuard()`, `RequireRequestThrottle()` and `AddSignalBroadcaster()` ask for one primitive each.
+  `AddCoordination()` still asks for those three.
+
+### Changed
+
+- The package has no dependencies. `Microsoft.Extensions.DependencyInjection.Abstractions` is part of
+  .NET 11.
+- The in-memory backend uses the registered `TimeProvider`, so expiry can be tested without waiting.
+- The error for a missing backend names the primitive that needs it.
+
+### Fixed
+
+- The in-memory backend honors a cancelled token. A cancelled claim used up its token, and a cancelled hit was
+  counted.
+- `CoordinationPostureValidator` accepts a backend registered after the requirement. It reported that no backend
+  was chosen, although the container would have used it.
+
 ## [1.3.5] - 2026-12-14
 
 ### Updated

@@ -3,9 +3,12 @@ namespace Cirreum.Coordination;
 using Microsoft.Extensions.DependencyInjection;
 
 /// <summary>
-/// Boot-time validator that fails fast when a component pulled coordination (via
+/// Boot-time validator that fails fast when a component required a primitive (via
+/// <see cref="CoordinationServiceCollectionExtensions.RequireReplayGuard"/>,
+/// <see cref="CoordinationServiceCollectionExtensions.RequireRequestThrottle"/>,
+/// <see cref="CoordinationServiceCollectionExtensions.RequireLeases"/> or
 /// <see cref="CoordinationServiceCollectionExtensions.AddCoordination(IServiceCollection)"/>) but the
-/// application never chose a backend — i.e. a fail-closed sentinel is still registered. Host composers call
+/// application never chose a backend for it — i.e. a fail-closed sentinel is still registered. Host composers call
 /// <see cref="Validate(IServiceCollection)"/> once after all registrations have run (e.g. the authentication
 /// umbrella invokes it at the end of its composition), turning a silent mis-configuration into a clear
 /// startup error instead of a runtime failure on the first coordinated request.
@@ -13,22 +16,26 @@ using Microsoft.Extensions.DependencyInjection;
 public static class CoordinationPostureValidator {
 
 	/// <summary>
-	/// Throws <see cref="InvalidOperationException"/> if either coordination primitive is still backed by its
-	/// fail-closed sentinel (coordination was required but no backend was chosen), then runs every
+	/// Throws <see cref="InvalidOperationException"/> if a required primitive would still resolve to its
+	/// fail-closed sentinel (it was required but no backend provides it), then runs every
 	/// backend-contributed <see cref="ICoordinationPostureCheck"/> and throws on the first failure.
 	/// Order-independent: call it once after the composition callback has run, so it sees every
-	/// <c>AddCoordination</c> contribution.
+	/// contribution.
 	/// </summary>
 	/// <param name="services">The fully-composed service collection.</param>
 	public static void Validate(IServiceCollection services) {
 		ArgumentNullException.ThrowIfNull(services);
 
-		var unconfigured =
-			services.Any(d => d.ImplementationType == typeof(RequiresBackendReplayGuard)) ||
-			services.Any(d => d.ImplementationType == typeof(RequiresBackendRequestThrottle));
+		if (ResolvesTo(services, typeof(IReplayGuard), typeof(RequiresBackendReplayGuard))) {
+			throw NoBackendError(nameof(IReplayGuard));
+		}
 
-		if (unconfigured) {
-			throw NoBackendError();
+		if (ResolvesTo(services, typeof(IRequestThrottle), typeof(RequiresBackendRequestThrottle))) {
+			throw NoBackendError(nameof(IRequestThrottle));
+		}
+
+		if (ResolvesTo(services, typeof(ILeaseProvider), typeof(RequiresBackendLeaseProvider))) {
+			throw NoBackendError(nameof(ILeaseProvider));
 		}
 
 		// Backend-contributed checks. No provider exists yet, so only instance registrations
@@ -45,10 +52,13 @@ public static class CoordinationPostureValidator {
 		}
 	}
 
+	// The container resolves the last registration of a service type.
+	private static bool ResolvesTo(IServiceCollection services, Type serviceType, Type implementationType) =>
+		services.LastOrDefault(d => d.ServiceType == serviceType && !d.IsKeyedService)?.ImplementationType == implementationType;
+
 	/// <summary>The shared "no backend chosen" error, used by both the validator and the sentinels.</summary>
-	internal static InvalidOperationException NoBackendError() =>
-		new("A coordination-requiring posture is active (e.g. SignedRequest strict-nonce), but no " +
-			"coordination backend was chosen. Call services.AddCoordination(c => c.UseInMemory()) for " +
+	internal static InvalidOperationException NoBackendError(string primitive) =>
+		new($"A component requires {primitive}, but no coordination backend was chosen to provide it. Call services.AddCoordination(c => c.UseInMemory()) for " +
 			"single-node / development, or c => c.UseRedis() (reference Cirreum.Coordination.Redis) for " +
 			"distributed, multi-instance deployments.");
 

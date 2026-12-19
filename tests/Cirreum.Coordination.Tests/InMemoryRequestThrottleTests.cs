@@ -2,6 +2,7 @@ namespace Cirreum.Coordination.Tests;
 
 using System.Collections.Concurrent;
 using Cirreum.Coordination;
+using Microsoft.Extensions.Time.Testing;
 
 public sealed class InMemoryRequestThrottleTests {
 
@@ -36,16 +37,14 @@ public sealed class InMemoryRequestThrottleTests {
 
 	[Fact]
 	public async Task The_window_resets_after_it_expires() {
-		var throttle = new InMemoryRequestThrottle();
-		// Generous margins: the two quick hits must land inside the window even under parallel-test load, and
-		// the delay must comfortably exceed it (the in-memory throttle reads wall-clock TickCount64 directly,
-		// with no TimeProvider seam to fake).
+		var time = new FakeTimeProvider();
+		var throttle = new InMemoryRequestThrottle(time);
 		var shortWindow = TimeSpan.FromMilliseconds(200);
 
 		(await throttle.RecordAsync("k", shortWindow, 1)).Allowed.Should().BeTrue();
 		(await throttle.RecordAsync("k", shortWindow, 1)).Allowed.Should().BeFalse();
 
-		await Task.Delay(500);
+		time.Advance(TimeSpan.FromMilliseconds(200));
 
 		(await throttle.RecordAsync("k", shortWindow, 1)).Should().Be(new ThrottleOutcome(1, Allowed: true, RetryAfter: null));
 	}

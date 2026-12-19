@@ -17,14 +17,14 @@ forcing function (a related change, a consumer upgrade, a coordinated multi-repo
 
 ## Queued
 
-### TimeProvider seam for testable in-memory expiry
+### Let a claim be released
 
-- **SemVer:** Major
-- **Trigger:** A consumer needs deterministic, fake-clock testing of TTL / window expiry, or the real-delay
-  time-based tests become a maintenance burden.
-- **Noted:** 2026-06-07
-- The in-memory backend reads wall-clock `Environment.TickCount64` directly, so its expiry tests use real
-  `Task.Delay` with generous margins. Injecting a `TimeProvider` (defaulting to `TimeProvider.System`) would
-  make expiry deterministic to test and let consumers virtualize time. Additive; default behavior unchanged
-  when implemented — the `SemVer` here reflects the surfacing threshold (deferred indefinitely, not expected
-  soon), not the eventual change's actual scope.
+**SemVer:** Major
+**Trigger:** An application has operations that are retried with the same idempotency key. Settle before
+2.0.0 GA.
+**Noted:** 2026-12-19
+
+A claimed token stays claimed until it expires, so an operation that fails after claiming cannot be retried
+with the same key. Nonce protection must never release a claim, so this probably belongs in a separate
+interface and not in `IReplayGuard`. Only the caller that made the claim may release it. It needs a Redis
+version as well as the in-memory one.

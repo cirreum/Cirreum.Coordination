@@ -2,6 +2,7 @@ namespace Cirreum.Coordination.Tests;
 
 using System.Collections.Concurrent;
 using Cirreum.Coordination;
+using Microsoft.Extensions.Time.Testing;
 
 public sealed class InMemoryReplayGuardTests {
 
@@ -32,16 +33,14 @@ public sealed class InMemoryReplayGuardTests {
 
 	[Fact]
 	public async Task A_token_can_be_reclaimed_once_its_ttl_expires() {
-		var guard = new InMemoryReplayGuard();
-		// Generous margins: the two quick claims must land inside the window even under parallel-test load,
-		// and the delay must comfortably exceed it (the in-memory guard reads wall-clock TickCount64 directly,
-		// with no TimeProvider seam to fake).
+		var time = new FakeTimeProvider();
+		var guard = new InMemoryReplayGuard(time);
 		var shortTtl = TimeSpan.FromMilliseconds(200);
 
 		(await guard.TryClaimAsync("nonce-1", shortTtl)).Should().BeTrue();
 		(await guard.TryClaimAsync("nonce-1", shortTtl)).Should().BeFalse();
 
-		await Task.Delay(500);
+		time.Advance(TimeSpan.FromMilliseconds(200));
 
 		(await guard.TryClaimAsync("nonce-1", shortTtl)).Should().BeTrue();
 	}

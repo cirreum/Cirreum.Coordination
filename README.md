@@ -4,9 +4,9 @@
 [![NuGet Downloads](https://img.shields.io/nuget/dt/Cirreum.Coordination.svg?style=flat-square&labelColor=1F1F1F&color=003D8F)](https://www.nuget.org/packages/Cirreum.Coordination/)
 [![GitHub Release](https://img.shields.io/github/v/release/cirreum/Cirreum.Coordination?style=flat-square&labelColor=1F1F1F&color=FF3B2E)](https://github.com/cirreum/Cirreum.Coordination/releases)
 [![License](https://img.shields.io/badge/license-MIT-F2F2F2?style=flat-square&labelColor=1F1F1F)](https://github.com/cirreum/Cirreum.Coordination/blob/main/LICENSE)
-[![.NET](https://img.shields.io/badge/.NET-10.0-003D8F?style=flat-square&labelColor=1F1F1F)](https://dotnet.microsoft.com/)
+[![.NET](https://img.shields.io/badge/.NET-11.0-003D8F?style=flat-square&labelColor=1F1F1F)](https://dotnet.microsoft.com/)
 
-**Atomic and ephemeral coordination primitives for .NET — single-use claims, fixed-window throttling, and pub/sub signaling over a pluggable backend**
+**Atomic and ephemeral coordination primitives for .NET — single-use claims, fixed-window throttling, leases, and pub/sub signaling over a pluggable backend**
 
 ## Overview
 
@@ -15,8 +15,9 @@
 - **`IReplayGuard`** — a single-use claim (atomic set-if-absent): the first caller to claim a token wins; replays within the window are rejected. For nonce / replay protection, idempotency keys, and message de-duplication.
 - **`IRequestThrottle`** — an atomic fixed-window counter: records a hit against a key and reports whether the caller is still within the limit. For rate limiting.
 - **`ISignalBroadcaster`** — an ephemeral publish/subscribe primitive: notifies whichever instances are currently listening on a channel. At-most-once, unbuffered — a live nudge, not a durable message (for that, use `Cirreum.Messaging.Distributed`).
+- **`ILeaseProvider`** — a named lease with one holder at a time, for a limited time: if the holder stops, the lease expires and another can take it. For work that only one instance may do.
 
-It depends only on `Microsoft.Extensions.DependencyInjection.Abstractions`, so it works standalone in any .NET application. Add **Cirreum.Coordination.Redis** for distributed, multi-instance coordination.
+It has no package dependencies, so it works standalone in any .NET application. Add **Cirreum.Coordination.Redis** for distributed, multi-instance coordination.
 
 ## Installation
 
@@ -64,16 +65,58 @@ public sealed class CacheInvalidationSignal(ISignalBroadcaster broadcaster) {
 }
 ```
 
-### Pull-and-validate (fail fast on a missing backend)
-
-A component that *requires* coordination can pull the dependency so a mis-configured host fails fast at
-startup rather than at the first request:
+### Holding a lease while work runs
 
 ```csharp
-services.AddCoordination();                       // ensure: registers a fail-closed sentinel if no backend yet
-// ...later, once every registration has run:
-CoordinationPostureValidator.Validate(services);  // throws if coordination was pulled but no backend chosen
+public sealed class SessionWorker(ILeaseProvider leases, ILogger<SessionWorker> logger) {
+    public async Task<bool> RunAsync(string sessionId, CancellationToken cancellationToken) {
+        await using var held = await leases.TryHoldAsync(
+            $"session:{sessionId}", TimeSpan.FromSeconds(60), new() { Logger = logger }, cancellationToken);
+        if (held is null) {
+            return false;   // another instance has it
+        }
+
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, held.Lost);
+        await WorkAsync(sessionId, held.Lease.FencingNumber, stop.Token);
+        return true;
+    }
+}
 ```
+
+The lease is renewed in the background, every third of its duration unless `RenewEvery` says otherwise, and
+released when `held` is disposed. `Lost` is cancelled when the lease is no longer held, or when its time runs out
+with no successful renewal.
+
+A lease cannot prevent every overlap: a paused instance may outlive its lease and then continue. Where that would do
+harm, store `FencingNumber` with the data and refuse a write that carries a lower one.
+
+### When signals may have been missed
+
+Signals sent while an instance is disconnected are not replayed. Pass a second callback to be told when the connection
+was lost and restored, and reload or clear what you keep:
+
+```csharp
+await broadcaster.SubscribeAsync("cache-invalidated", OnSignalAsync, onReconnected: ClearCacheAsync);
+```
+
+The in-memory backend has no connection to lose and never calls it.
+
+### Pull-and-validate (fail fast on a missing backend)
+
+A component asks for the primitives it uses, so a mis-configured host fails fast at startup rather than at the
+first request:
+
+```csharp
+services.RequireReplayGuard();       // fails at startup if no backend provides it
+services.RequireRequestThrottle();   // fails at startup if no backend provides it
+services.RequireLeases();            // fails at startup if no backend provides them
+services.AddSignalBroadcaster();     // in-process delivery until a backend is chosen; never fails at startup
+// ...later, once every registration has run:
+CoordinationPostureValidator.Validate(services);
+```
+
+`AddCoordination()` asks for the replay guard, the throttle and the signal broadcaster. A component that uses leases
+also calls `RequireLeases()`.
 
 `AddCoordination()` (ensure) and `AddCoordination(c => c.UseX())` (choose) are idempotent and
 order-independent — the chosen backend always wins, regardless of call order. Until a backend is chosen, the
@@ -97,6 +140,15 @@ it — a process is already its own scope). The scope value is opaque to this pa
 that know the application's identity (e.g. Cirreum's authentication composition) provide the canonical
 `{ApplicationName}:{EnvironmentName}` default automatically when none is registered, and an explicit
 `WithScope(...)` always wins.
+
+### Handlers and cancellation
+
+Every backend behaves the same way:
+
+- A signal handler that throws does not affect the publisher or the other handlers. The exception is logged when
+  logging is configured.
+- The publisher's cancellation is not passed on to handlers.
+- An operation whose token is already cancelled throws and has no effect: no claim is made and no hit is counted.
 
 ## Contribution Guidelines
 

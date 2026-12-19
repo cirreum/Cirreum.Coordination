@@ -5,7 +5,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 
 /// <summary>
 /// Configures the coordination backend (<see cref="IReplayGuard"/> + <see cref="IRequestThrottle"/> +
-/// <see cref="ISignalBroadcaster"/>). The backend is registered once (via <c>AddCoordination</c>) and shared;
+/// <see cref="ISignalBroadcaster"/> + <see cref="ILeaseProvider"/>). The backend is registered once (via <c>AddCoordination</c>) and shared;
 /// consumers resolve whichever interface they need. Distributed adapters (e.g. <c>Cirreum.Coordination.Redis</c>)
 /// contribute their own <c>UseXxx()</c> extension methods on this type, keeping consumers blind to the backing
 /// store.
@@ -24,7 +24,8 @@ public sealed class CoordinationBuilder {
 
 	/// <summary>
 	/// Uses the built-in single-instance in-memory backend (<see cref="InMemoryReplayGuard"/> +
-	/// <see cref="InMemoryRequestThrottle"/> + <see cref="InMemorySignalBroadcaster"/>). Correct for
+	/// <see cref="InMemoryRequestThrottle"/> + <see cref="InMemorySignalBroadcaster"/> +
+	/// <see cref="InMemoryLeaseProvider"/>). Correct for
 	/// single-instance and development deployments; it does NOT coordinate across instances. Replaces any
 	/// previously-registered coordination backend so the last <c>UseXxx()</c> call wins.
 	/// </summary>
@@ -33,6 +34,7 @@ public sealed class CoordinationBuilder {
 		this.Services.Replace(ServiceDescriptor.Singleton<IReplayGuard, InMemoryReplayGuard>());
 		this.Services.Replace(ServiceDescriptor.Singleton<IRequestThrottle, InMemoryRequestThrottle>());
 		this.Services.Replace(ServiceDescriptor.Singleton<ISignalBroadcaster, InMemorySignalBroadcaster>());
+		this.Services.Replace(ServiceDescriptor.Singleton<ILeaseProvider, InMemoryLeaseProvider>());
 		return this;
 	}
 

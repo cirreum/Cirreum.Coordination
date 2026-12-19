@@ -5,29 +5,76 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 
 /// <summary>
 /// <see cref="IServiceCollection"/> extensions for registering the coordination backend
-/// (<see cref="IReplayGuard"/> + <see cref="IRequestThrottle"/> + <see cref="ISignalBroadcaster"/>). Both
-/// overloads are idempotent and safe to call from anywhere, any number of times — a consumer that
+/// (<see cref="IReplayGuard"/> + <see cref="IRequestThrottle"/> + <see cref="ISignalBroadcaster"/> +
+/// <see cref="ILeaseProvider"/>). All are idempotent and safe to call from anywhere, any number of times — a consumer that
 /// <em>needs</em> coordination calls the parameterless overload to pull a requirement, and the application
 /// calls the configuring overload once to choose the backend. The order of those calls does not matter.
 /// </summary>
 public static class CoordinationServiceCollectionExtensions {
 
 	/// <summary>
-	/// Ensures the coordination machinery is present. <see cref="IReplayGuard"/>/<see cref="IRequestThrottle"/>
-	/// get the fail-closed <see cref="RequiresBackendReplayGuard"/>/<see cref="RequiresBackendRequestThrottle"/>
-	/// sentinels if no backend has been registered yet (idempotent <c>TryAdd</c>) — a component that requires
-	/// one of them calls this to make the dependency explicit, so
-	/// <see cref="CoordinationPostureValidator.Validate(IServiceCollection)"/> can fail fast at startup rather
-	/// than letting the host run mis-configured. <see cref="ISignalBroadcaster"/> gets the safe
-	/// <see cref="InMemorySignalBroadcaster"/> default directly (no sentinel): silently falling back to
-	/// in-process-only delivery is not a security regression, so it never needs to fail-fast.
+	/// Asks for the replay guard, the throttle and the signal broadcaster: the same as <see cref="RequireReplayGuard"/>,
+	/// <see cref="RequireRequestThrottle"/> and <see cref="AddSignalBroadcaster"/> together. A component that uses
+	/// only one of them calls that method instead, so the application need not choose a backend for the others.
+	/// A component that uses leases also calls <see cref="RequireLeases"/>.
 	/// </summary>
 	/// <param name="services">The service collection.</param>
 	/// <returns>The same <paramref name="services"/> for chaining.</returns>
 	public static IServiceCollection AddCoordination(this IServiceCollection services) {
 		ArgumentNullException.ThrowIfNull(services);
+		return services
+			.RequireReplayGuard()
+			.RequireRequestThrottle()
+			.AddSignalBroadcaster();
+	}
+
+	/// <summary>
+	/// Declares that the caller needs <see cref="IReplayGuard"/>. Until a backend provides one, a fail-closed
+	/// placeholder is registered that throws when used, and
+	/// <see cref="CoordinationPostureValidator.Validate(IServiceCollection)"/> fails at startup.
+	/// </summary>
+	/// <param name="services">The service collection.</param>
+	/// <returns>The same <paramref name="services"/> for chaining.</returns>
+	public static IServiceCollection RequireReplayGuard(this IServiceCollection services) {
+		ArgumentNullException.ThrowIfNull(services);
 		services.TryAddSingleton<IReplayGuard, RequiresBackendReplayGuard>();
+		return services;
+	}
+
+	/// <summary>
+	/// Declares that the caller needs <see cref="IRequestThrottle"/>. Until a backend provides one, a fail-closed
+	/// placeholder is registered that throws when used, and
+	/// <see cref="CoordinationPostureValidator.Validate(IServiceCollection)"/> fails at startup.
+	/// </summary>
+	/// <param name="services">The service collection.</param>
+	/// <returns>The same <paramref name="services"/> for chaining.</returns>
+	public static IServiceCollection RequireRequestThrottle(this IServiceCollection services) {
+		ArgumentNullException.ThrowIfNull(services);
 		services.TryAddSingleton<IRequestThrottle, RequiresBackendRequestThrottle>();
+		return services;
+	}
+
+	/// <summary>
+	/// Declares that the caller needs <see cref="ILeaseProvider"/>. Until a backend provides one, a fail-closed
+	/// placeholder is registered that throws when used, and
+	/// <see cref="CoordinationPostureValidator.Validate(IServiceCollection)"/> fails at startup.
+	/// </summary>
+	/// <param name="services">The service collection.</param>
+	/// <returns>The same <paramref name="services"/> for chaining.</returns>
+	public static IServiceCollection RequireLeases(this IServiceCollection services) {
+		ArgumentNullException.ThrowIfNull(services);
+		services.TryAddSingleton<ILeaseProvider, RequiresBackendLeaseProvider>();
+		return services;
+	}
+
+	/// <summary>
+	/// Ensures an <see cref="ISignalBroadcaster"/> is registered. Without a chosen backend it delivers within the
+	/// process only, which is safe, so it never fails at startup.
+	/// </summary>
+	/// <param name="services">The service collection.</param>
+	/// <returns>The same <paramref name="services"/> for chaining.</returns>
+	public static IServiceCollection AddSignalBroadcaster(this IServiceCollection services) {
+		ArgumentNullException.ThrowIfNull(services);
 		services.TryAddSingleton<ISignalBroadcaster, InMemorySignalBroadcaster>();
 		return services;
 	}
